@@ -21,6 +21,10 @@
   
 }
 
+.landing-page > .banner {
+  width: 100%;
+}
+
 .banner-carousel {
   font-size: 1.5rem;
 }

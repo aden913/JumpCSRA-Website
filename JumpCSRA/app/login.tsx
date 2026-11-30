@@ -667,7 +667,11 @@ useEffect(() => {
     setRedirect(true);
   };
 
-  if (redirect) return <Navigate to="/home" replace />;
+  if (redirect) {
+    const returnTo = searchParams.get('returnTo') ?? '';
+    const paymentReturn = /^\/checkout\?booking=[\w-]+&paymentInvite=[\w-]+\.[\w-]+$/.test(returnTo);
+    return <Navigate to={paymentReturn ? returnTo : "/home"} replace />;
+  }
 
   // Show loading while checking authentication
   if (isCheckingAuth) {

@@ -5,6 +5,7 @@ export default [
   index("login.tsx"),
   route("home", "routes/home.tsx"),
   route("profile", "profile.tsx"),
+  route("booking-contract", "routes/booking-contract.tsx"),
   route("checkout", "routes/checkout.tsx"),
   route("api/places/:operation", "routes/api.places.ts"),
   route("subscription-success", "routes/subscription-success.tsx"),

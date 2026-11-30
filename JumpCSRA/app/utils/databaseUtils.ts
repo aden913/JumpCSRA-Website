@@ -8,6 +8,8 @@ import { getDatabase, ref, set, get, child, push, remove, update } from "firebas
 export interface BookingData {
   orderID: string;
   customerID: string;
+  source?: string;
+  scheduling?: unknown;
   status: 'deferred' | 'pending' | 'deposited' | 'confirmed' | 'completed' | 'cancelled';
   approved?: boolean; // For deferred bookings - indicates if admin has approved payment
   customerInfo: {
@@ -50,6 +52,8 @@ export interface BookingData {
   paymentDetails: {
     totalAmount: number;
     depositAmount: number;
+    subtotal?: number;
+    totalPaid?: number;
     remainingBalance: number;
     paymentType: 'full' | 'deposit';
     tip: number;
@@ -120,6 +124,7 @@ export interface ContractData {
   signature: {
     signatureData: string;
     signedAt: string;
+    signatureMethod?: string;
   } | null;
   contractDate: string;
   initials: string;
@@ -231,7 +236,10 @@ export const loadBookingData = async (orderID: string): Promise<BookingData | nu
     const snapshot = await get(bookingRef);
     
     if (snapshot.exists()) {
-      return snapshot.val() as BookingData;
+      const booking = snapshot.val() as BookingData;
+      const history = booking.paymentDetails?.paymentHistory;
+      if (history && !Array.isArray(history)) booking.paymentDetails.paymentHistory = Object.values(history);
+      return booking;
     } else {
       return null;
     }
@@ -296,12 +304,10 @@ export const loadContractByOrderID = async (orderID: string): Promise<ContractDa
     
     if (snapshot.exists()) {
       const contracts = snapshot.val();
-      // Find contract with matching orderID
-      for (const contractID in contracts) {
-        if (contracts[contractID].orderID === orderID) {
-          return contracts[contractID] as ContractData;
-        }
-      }
+      const matching = Object.values(contracts as Record<string, ContractData>)
+        .filter(contract => contract.orderID === orderID);
+      return matching.find(contract => contract.contractStatus !== 'unsigned' && contract.signature?.signatureData?.trim())
+        ?? matching[0] ?? null;
     }
     
     return null;

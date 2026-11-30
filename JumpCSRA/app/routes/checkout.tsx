@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { flushSync } from "react-dom";
-import { useNavigate, useSearchParams } from "react-router";
+import { data, useLoaderData, useNavigate, useSearchParams } from "react-router";
+import { bookingContractRequest } from "../utils/bookingContract.server";
 import { LocalStorageDebugger } from "../components/LocalStorageDebugger";
 import { RouterNav } from "../components/RouterNav";
 import { SearchBar } from "../components/SearchBar";
@@ -97,7 +98,31 @@ export function meta() {
   ];
 }
 
+export async function loader({ request }: { request: Request }) {
+  const params = new URL(request.url).searchParams;
+  const invite = params.get('paymentInvite');
+  if (!invite) return { paymentBooking: null, paymentLinkInvalid: false };
+  const result = await bookingContractRequest({ action: 'open', invite });
+  const paymentBooking = result.body.checkout && result.body.bookingId === params.get('booking')
+    ? result.body.bookingId as string : null;
+  return data({ paymentBooking, paymentLinkInvalid: !paymentBooking }, {
+    headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+  });
+}
+
+export function headers({ loaderHeaders }: { loaderHeaders: Headers }) {
+  return loaderHeaders;
+}
+
 export default function Checkout() {
+  const { paymentBooking, paymentLinkInvalid } = useLoaderData<typeof loader>();
+  if (paymentLinkInvalid) {
+    return <main className="contract-container"><h1>Payment link unavailable</h1><p>Open your original booking link to check its status.</p></main>;
+  }
+  return <CheckoutForm paymentBooking={paymentBooking} />;
+}
+
+function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [user, setUser] = useState<FirebaseUser | null>(null);
@@ -1103,12 +1128,13 @@ export default function Checkout() {
         // New structure: load contract by orderID
         contractData = await loadContractByOrderID(bookingId);
         
-        if (!contractData) {
-          throw new Error("Contract not found for booking");
+        if (!contractData?.signature?.signatureData?.trim() || contractData.contractStatus === 'unsigned') {
+          throw new Error("A signed contract is required for this booking");
         }
         
         // Verify booking is available for payment (deferred or pending)
-        if (bookingData.status !== 'deferred' && bookingData.status !== 'pending' && bookingData.status !== 'deposited') {
+        if (bookingData.status !== 'deferred' && bookingData.status !== 'pending' && bookingData.status !== 'deposited' &&
+            !(paymentBooking === bookingId && bookingData.status === 'confirmed')) {
           throw new Error("Booking is not available for payment");
         }
         
@@ -1198,8 +1224,17 @@ export default function Checkout() {
           }
         }
         
+        if (paymentBooking === bookingId) {
+          const payment = bookingData.paymentDetails;
+          const total = payment.totalAmount ?? bookingData.orderDetails.totalAmount;
+          const paid = payment.totalPaid ?? (payment.remainingBalance != null ? total - payment.remainingBalance : payment.depositAmount ?? 0);
+          setOriginalBookingTotal(total);
+          setActualAmountPaid(Math.max(0, paid));
+          setPaymentType('full');
+          setEventNotes(bookingData.orderDetails.notes || '');
+        }
         // Restore payment information if deposit was already paid
-        if (bookingData.status === 'deposited' && bookingData.paymentDetails) {
+        if (paymentBooking !== bookingId && bookingData.status === 'deposited' && bookingData.paymentDetails) {
           const depositAlreadyPaid = bookingData.paymentDetails.depositAmount || 0;
           if (depositAlreadyPaid > 0) {
             setActualAmountPaid(depositAlreadyPaid);
@@ -1238,6 +1273,9 @@ export default function Checkout() {
           throw new Error("Booking is not available for payment");
         }
         
+        if (!legacyBookingData.signature?.signatureData?.trim()) {
+          throw new Error("A signed contract is required for this booking");
+        }
         // Load legacy booking data into checkout state
         setContractMetadata(legacyBookingData);
         setPendingBookingId(bookingId); // Keep original ID for display
@@ -1377,10 +1415,10 @@ export default function Checkout() {
     const urlParams = new URLSearchParams(window.location.search);
     const bookingId = urlParams.get('booking');
     
-    if (bookingId && !bookingLoadedFromUrl) {
+    if (user && bookingId && !bookingLoadedFromUrl) {
       loadBookingFromUrl(bookingId);
     }
-  }, [bookingLoadedFromUrl]);
+  }, [user, bookingLoadedFromUrl]);
 
   // Track deliveryAddress state changes for debugging
   useEffect(() => {
@@ -1459,7 +1497,8 @@ export default function Checkout() {
     const unsubscribe = onAuthStateChanged(auth, (u) => {
       if (!u) {
         // User not logged in, redirect to login with auto-signup parameter
-        navigate("/?signup=true");
+        const returnTo = paymentBooking ? `${window.location.pathname}${window.location.search}` : '';
+        navigate(returnTo ? `/?signup=true&returnTo=${encodeURIComponent(returnTo)}` : "/?signup=true");
         return;
       }
       setUser(u);
@@ -1493,6 +1532,7 @@ export default function Checkout() {
     const checkResumedBooking = async () => {
       if (!user) return;
       
+      if (new URLSearchParams(window.location.search).has('booking')) return;
       const resumeBookingId = localStorage.getItem('resumeBookingId');
       if (resumeBookingId && !pendingBookingId) {
         try {
@@ -1500,6 +1540,16 @@ export default function Checkout() {
           const booking = await loadBookingData(resumeBookingId);
           
           if (booking && booking.customerID === user.uid) {
+            const manualBooking = booking.source === 'dashboard' ||
+              (!booking.source && booking.scheduling && booking.paymentDetails?.subtotal != null);
+            if (manualBooking) {
+              const contract = await loadContractByOrderID(resumeBookingId);
+              if (!contract?.signature?.signatureData?.trim() || contract.contractStatus === 'unsigned') {
+                localStorage.removeItem('resumeBookingId');
+                notifications.show({ title: 'Signature required', message: 'Use the contract link from Jump CSRA to sign before paying.', color: 'orange' });
+                return;
+              }
+            }
             // Check if booking is already completed or confirmed - can't resume completed bookings
             // Note: Deferred bookings should be handled separately through the profile page
             const bookingStatus = booking.status || 'pending';
@@ -1729,7 +1779,7 @@ export default function Checkout() {
       // Check if we have a booking URL parameter - if so, delay cart loading
       const urlParams = new URLSearchParams(window.location.search);
       const bookingUrlParam = urlParams.get('booking');
-      if (bookingUrlParam && !bookingLoadedFromUrl) {
+      if (bookingUrlParam) {
         console.log('🔍 [CART LOAD] Booking URL parameter detected, skipping cart load from localStorage');
         return; // Don't load cart from localStorage if we're loading from URL
       }
@@ -3447,11 +3497,15 @@ export default function Checkout() {
           // Calculate correct totalAmount by removing old tip and adding current tip
           const oldTip = existingBooking.paymentDetails.tip || 0;
           const baseTotalAmount = existingBooking.orderDetails.totalAmount - oldTip;
-          const totalAmount = baseTotalAmount + tipAmount;
+          const totalAmount = paymentBooking === pendingBookingId ? existingBooking.paymentDetails.totalAmount : baseTotalAmount + tipAmount;
           
           // Check if this is completing a deposited booking
-          const isCompletingDeposit = existingBooking.status === 'deposited';
-          const previousDepositAmount = existingBooking.paymentDetails?.depositAmount || 0;
+          const isCompletingDeposit = existingBooking.status === 'deposited' || paymentBooking === pendingBookingId;
+          const previousPayment = existingBooking.paymentDetails;
+          const previousDepositAmount = Math.max(0, previousPayment.totalPaid ??
+            (paymentBooking === pendingBookingId && previousPayment.remainingBalance != null
+              ? previousPayment.totalAmount - previousPayment.remainingBalance
+              : previousPayment.depositAmount || 0));
           
           // Determine deposit amount - add to existing if completing a deposit
           const depositAmount = isCompletingDeposit 
@@ -3480,6 +3534,7 @@ export default function Checkout() {
             existingBooking.orderDetails.totalAmount = totalAmount;
             existingBooking.paymentDetails.totalAmount = totalAmount;
             existingBooking.paymentDetails.depositAmount = depositAmount;
+            if (paymentBooking === pendingBookingId) existingBooking.paymentDetails.totalPaid = depositAmount;
             existingBooking.paymentDetails.remainingBalance = totalAmount - depositAmount;
             existingBooking.paymentDetails.tip = tipAmount;
             existingBooking.orderDetails.notes = eventNotes;
@@ -4130,11 +4185,15 @@ export default function Checkout() {
           // Calculate correct totalAmount by removing old tip and adding current tip
           const oldTip = existingBooking.paymentDetails.tip || 0;
           const baseTotalAmount = existingBooking.orderDetails.totalAmount - oldTip;
-          const totalAmount = baseTotalAmount + tipAmount;
+          const totalAmount = paymentBooking === pendingBookingId ? existingBooking.paymentDetails.totalAmount : baseTotalAmount + tipAmount;
           
           // Check if this is completing a deposited booking
-          const isCompletingDeposit = existingBooking.status === 'deposited';
-          const previousDepositAmount = existingBooking.paymentDetails?.depositAmount || 0;
+          const isCompletingDeposit = existingBooking.status === 'deposited' || paymentBooking === pendingBookingId;
+          const previousPayment = existingBooking.paymentDetails;
+          const previousDepositAmount = Math.max(0, previousPayment.totalPaid ??
+            (paymentBooking === pendingBookingId && previousPayment.remainingBalance != null
+              ? previousPayment.totalAmount - previousPayment.remainingBalance
+              : previousPayment.depositAmount || 0));
           
           // Determine deposit amount based on payment type and existing deposit
           let depositAmount: number;
@@ -4162,6 +4221,7 @@ export default function Checkout() {
             updatedBooking.orderDetails.notes = eventNotes;
             updatedBooking.paymentDetails.totalAmount = totalAmount;
             updatedBooking.paymentDetails.depositAmount = depositAmount;
+            if (paymentBooking === pendingBookingId) updatedBooking.paymentDetails.totalPaid = depositAmount;
             updatedBooking.paymentDetails.remainingBalance = totalAmount - depositAmount;
             updatedBooking.paymentDetails.tip = tipAmount;
             updatedBooking.paymentDetails.paypalOrderId = paypalOrderId;
@@ -8799,7 +8859,7 @@ export default function Checkout() {
                     const hasInflatablesInCart = hasInflatables();
                     
                     // Don't show deposit option for partial processing (gift cards/memberships are always paid in full)
-                    return hasInflatablesInCart && strategy.strategy !== 'partial';
+                    return !paymentBooking && hasInflatablesInCart && strategy.strategy !== 'partial';
                   })() && (
                     <label style={{ 
                       display: 'flex', 

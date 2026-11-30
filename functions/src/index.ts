@@ -32,7 +32,7 @@ admin.initializeApp();
 const legacyConfig = process.env.K_SERVICE ? {} : functions.config();
 
 // Initialize SendGrid with API key from environment variables
-const sendGridApiKey = legacyConfig.sendgrid?.api_key;
+const sendGridApiKey = process.env.SENDGRID_API_KEY || legacyConfig.sendgrid?.api_key;
 if (sendGridApiKey) {
   sgMail.setApiKey(sendGridApiKey);
 }
@@ -5215,16 +5215,40 @@ export const sendChatMessage = functions.https.onCall(async (data: {
   } catch (error) {
     console.error('❌ CHAT MESSAGE: Error sending SMS:', error);
     
-    // Return user-friendly error
-    if (error instanceof functions.https.HttpsError) {
+    if (error instanceof functions.https.HttpsError && error.code === 'invalid-argument') {
       throw error;
-    } else {
-      throw new functions.https.HttpsError(
-        'internal',
-        'Failed to send message. Please try again or call us directly.',
-        { error: error instanceof Error ? error.message : 'Unknown error' }
-      );
     }
+
+    if (sendGridApiKey) {
+      try {
+        const supportEmail = 'jumpcsra@gmail.com';
+        await sgMail.send({
+          to: supportEmail,
+          from: supportEmail,
+          replyTo: data.userEmail,
+          subject: 'JumpCSRA Need Help message',
+          text: [
+            `Name: ${data.userName}`,
+            `Email: ${data.userEmail}`,
+            `Phone: ${data.userPhone || 'Not provided'}`,
+            '',
+            data.message.trim()
+          ].join('\n')
+        });
+
+        return {
+          success: true,
+          message: 'Message sent successfully! We\'ll get back to you soon.'
+        };
+      } catch (emailError) {
+        console.error('CHAT MESSAGE: Fallback email failed:', emailError);
+      }
+    }
+
+    throw new functions.https.HttpsError(
+      'internal',
+      'Failed to send message. Please try again or call us directly.'
+    );
   }
 });
 

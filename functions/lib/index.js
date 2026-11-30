@@ -26,7 +26,7 @@ admin.initializeApp();
 // The v2 inventory function does not use the legacy v1 runtime configuration.
 const legacyConfig = process.env.K_SERVICE ? {} : functions.config();
 // Initialize SendGrid with API key from environment variables
-const sendGridApiKey = (_a = legacyConfig.sendgrid) === null || _a === void 0 ? void 0 : _a.api_key;
+const sendGridApiKey = process.env.SENDGRID_API_KEY || ((_a = legacyConfig.sendgrid) === null || _a === void 0 ? void 0 : _a.api_key);
 if (sendGridApiKey) {
     sgMail.setApiKey(sendGridApiKey);
 }
@@ -4463,13 +4463,35 @@ exports.sendChatMessage = functions.https.onCall(async (data, context) => {
     }
     catch (error) {
         console.error('❌ CHAT MESSAGE: Error sending SMS:', error);
-        // Return user-friendly error
-        if (error instanceof functions.https.HttpsError) {
+        if (error instanceof functions.https.HttpsError && error.code === 'invalid-argument') {
             throw error;
         }
-        else {
-            throw new functions.https.HttpsError('internal', 'Failed to send message. Please try again or call us directly.', { error: error instanceof Error ? error.message : 'Unknown error' });
+        if (sendGridApiKey) {
+            try {
+                const supportEmail = 'jumpcsra@gmail.com';
+                await sgMail.send({
+                    to: supportEmail,
+                    from: supportEmail,
+                    replyTo: data.userEmail,
+                    subject: 'JumpCSRA Need Help message',
+                    text: [
+                        `Name: ${data.userName}`,
+                        `Email: ${data.userEmail}`,
+                        `Phone: ${data.userPhone || 'Not provided'}`,
+                        '',
+                        data.message.trim()
+                    ].join('\n')
+                });
+                return {
+                    success: true,
+                    message: 'Message sent successfully! We\'ll get back to you soon.'
+                };
+            }
+            catch (emailError) {
+                console.error('CHAT MESSAGE: Fallback email failed:', emailError);
+            }
         }
+        throw new functions.https.HttpsError('internal', 'Failed to send message. Please try again or call us directly.');
     }
 });
 /**

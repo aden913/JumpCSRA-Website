@@ -18,6 +18,8 @@ interface UserProfile {
 }
 
 interface ContractSigningProps {
+  sections?: ContractSection[];
+  eventDateLabel?: string;
   user: any; // Firebase user object
   userProfile: UserProfile | null;
   calendarDateRange?: [Date | null, Date | null];
@@ -36,6 +38,8 @@ interface ContractSigningProps {
 }
 
 export const ContractSigning: React.FC<ContractSigningProps> = ({
+  sections: suppliedSections,
+  eventDateLabel,
   user,
   userProfile,
   calendarDateRange,
@@ -64,6 +68,10 @@ export const ContractSigning: React.FC<ContractSigningProps> = ({
   // Initialize contract sections when component mounts
   useEffect(() => {
     if (contractSections.length === 0) {
+      if (suppliedSections) {
+        setContractSections(suppliedSections);
+        return;
+      }
       const renterName = userProfile?.name || user?.displayName || 'Renter';
       
       const sections: ContractSection[] = [
@@ -279,10 +287,10 @@ export const ContractSigning: React.FC<ContractSigningProps> = ({
                 ? `${userProfile.firstName} ${userProfile.lastName}`
                 : userProfile?.name || user?.displayName || user?.email
             }</p>
-            <p className="contract-details-item"><strong>Email:</strong> {user?.email}</p>
+            {user?.email && <p className="contract-details-item"><strong>Email:</strong> {user.email}</p>}
           </div>
           <div>
-            <p className="contract-details-item"><strong>Event Date:</strong> {calendarDateRange?.[0]?.toLocaleDateString() || 'TBD'} - {calendarDateRange?.[1]?.toLocaleDateString() || 'TBD'}</p>
+            <p className="contract-details-item"><strong>Event Date:</strong> {eventDateLabel || `${calendarDateRange?.[0]?.toLocaleDateString() || 'TBD'} - ${calendarDateRange?.[1]?.toLocaleDateString() || 'TBD'}`}</p>
             <p className="contract-details-item"><strong>Delivery Address:</strong> {deliveryAddress || 'TBD'}</p>
             <p className="contract-details-item"><strong>Total Amount:</strong> ${(total || 0).toFixed(2)}</p>
           </div>

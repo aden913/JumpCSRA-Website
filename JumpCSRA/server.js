@@ -18,7 +18,8 @@ const app = express();
 
 // Logging middleware
 app.use((req, res, next) => {
-  console.log(`${req.method} ${req.url}`);
+  const privateLink = req.path === '/booking-contract' || ['paymentInvite', 'returnTo'].some(key => key in req.query);
+  console.log(`${req.method} ${privateLink ? req.path : req.url}`);
   next();
 });
 
