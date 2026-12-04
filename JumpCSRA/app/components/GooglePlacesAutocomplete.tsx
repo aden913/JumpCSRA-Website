@@ -55,6 +55,7 @@ export function GooglePlacesAutocomplete({
   const [isSelectingPlace, setIsSelectingPlace] = useState(false);
   const [localValue, setLocalValue] = useState(value);
   const [predictions, setPredictions] = useState<BackendPlacePrediction[]>([]);
+  const [isFocused, setIsFocused] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [isLoadingPredictions, setIsLoadingPredictions] = useState(false);
 
@@ -75,29 +76,36 @@ export function GooglePlacesAutocomplete({
   useEffect(() => {
     const typedValue = localValue.trim();
 
-    if (disabled || isSelectingPlace || typedValue.length < 3) {
+    if (disabled || !isFocused || isSelectingPlace || typedValue.length < 3) {
+      setIsLoadingPredictions(false);
       setPredictions([]);
       setIsOpen(false);
       return;
     }
 
+    let cancelled = false;
     const requestId = window.setTimeout(async () => {
       setIsLoadingPredictions(true);
       try {
         const nextPredictions = await fetchPlacePredictions(typedValue, sessionTokenRef.current);
+        if (cancelled) return;
         setPredictions(nextPredictions);
         setIsOpen(nextPredictions.length > 0);
       } catch (error) {
+        if (cancelled) return;
         console.warn('[PLACES AUTOCOMPLETE] predictions failed', error);
         setPredictions([]);
         setIsOpen(false);
       } finally {
-        setIsLoadingPredictions(false);
+        if (!cancelled) setIsLoadingPredictions(false);
       }
     }, 250);
 
-    return () => window.clearTimeout(requestId);
-  }, [disabled, isSelectingPlace, localValue]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(requestId);
+    };
+  }, [disabled, isFocused, isSelectingPlace, localValue]);
 
   const buildGoogleCompatiblePlace = (
     placeDetails: Awaited<ReturnType<typeof fetchPlaceDetails>>
@@ -124,6 +132,8 @@ export function GooglePlacesAutocomplete({
 
   const handlePredictionSelect = async (prediction: BackendPlacePrediction) => {
     setIsSelectingPlace(true);
+    inputRef.current?.blur();
+    setIsFocused(false);
     setIsOpen(false);
     setPredictions([]);
 
@@ -190,6 +200,12 @@ export function GooglePlacesAutocomplete({
 
   return (
     <div
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setIsFocused(false);
+          setIsOpen(false);
+        }
+      }}
       style={{
         position: 'relative',
         display: 'inline-block',
@@ -201,12 +217,7 @@ export function GooglePlacesAutocomplete({
         name={name}
         value={localValue}
         onChange={handleInputChange}
-        onFocus={() => {
-          if (predictions.length > 0) setIsOpen(true);
-        }}
-        onBlur={() => {
-          window.setTimeout(() => setIsOpen(false), 150);
-        }}
+        onFocus={() => setIsFocused(true)}
         disabled={disabled}
         placeholder={placeholder}
         autoComplete="off"

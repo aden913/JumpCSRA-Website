@@ -140,7 +140,6 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
   const cartSettings = useCartSettings();
   
   const [calendarDateRange, setCalendarDateRange] = useState<[Date | null, Date | null]>([null, null]);
-  const [latePickup, setLatePickup] = useState<string>(''); // For optional late pickup time (6pm/7pm/8pm)
 
   // Helper function to get product image from inflateables data
   const getProductImage = (productName: string): string => {
@@ -6590,14 +6589,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                       <span style={{ color: '#212529' }}>Event Duration:</span>
                       <select 
                         value={cartSettings.duration.startsWith('24hours') ? '24hours' : cartSettings.duration} 
-                        onChange={e => {
-                          const newDuration = e.target.value;
-                          cartSettings.setDuration(newDuration);
-                          // Reset late pickup if not 24 hours
-                          if (newDuration !== '24hours') {
-                            setLatePickup('');
-                          }
-                        }} 
+                        onChange={e => cartSettings.setDuration(e.target.value)}
                         required
                         style={{
                           padding: '0.75rem',
@@ -6652,51 +6644,6 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                         </div>
                       )}
                     </label>
-
-                    {/* Optional Late Pickup - Only shown when 24 hours is selected */}
-                    {(cartSettings.duration === '24hours' || cartSettings.duration.startsWith('24hours-pickup')) && (
-                      <label style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.5rem',
-                        fontSize: '0.95rem',
-                        fontWeight: '500',
-                        color: '#495057',
-                        marginTop: '0.5rem'
-                      }}>
-                        <span style={{ color: '#212529' }}>
-                          <span style={{ fontSize: '0.85rem', color: '#6c757d' }}>Optional: </span>
-                          Late Pickup Times
-                        </span>
-                        <select 
-                          value={latePickup}
-                          onChange={e => {
-                            const newLatePickup = e.target.value;
-                            setLatePickup(newLatePickup);
-                            // Update cartSettings.duration to include late pickup option
-                            if (newLatePickup) {
-                              cartSettings.setDuration(`24hours-${newLatePickup}`);
-                            } else {
-                              cartSettings.setDuration('24hours');
-                            }
-                          }} 
-                          style={{
-                            padding: '0.75rem',
-                            border: '1px solid #ced4da',
-                            borderRadius: '6px',
-                            fontSize: '1rem',
-                            backgroundColor: 'white',
-                            cursor: 'pointer',
-                            transition: 'border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out'
-                          }}
-                        >
-                          <option value="">Standard pickup</option>
-                          <option value="pickup6">6pm - $20</option>
-                          <option value="pickup7">7pm - $30</option>
-                          <option value="pickup8">8pm - $40</option>
-                        </select>
-                      </label>
-                    )}
                   </>
                 )}
               </div>

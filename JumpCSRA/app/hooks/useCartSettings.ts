@@ -18,7 +18,12 @@ export function useCartSettings() {
       const savedLocation = localStorage.getItem("cart_location");
       
       // Only set state if values exist and are not empty
-      if (savedDuration) setDurationState(savedDuration);
+      if (savedDuration?.startsWith('24hours-pickup')) {
+        setDurationState('24hours');
+        localStorage.setItem('cart_duration', '24hours');
+      } else if (savedDuration) {
+        setDurationState(savedDuration);
+      }
       if (savedSurface) setSurfaceState(savedSurface);
       if (savedDeliveryTime) setDeliveryTimeState(savedDeliveryTime);
       if (savedLocation) setLocationState(savedLocation);

@@ -45,60 +45,61 @@ export function ProductDetailModal({
       <div className="modal-shadow" />
       <div
         className="modal-content popup product-detail-modal"
-        style={{ maxHeight: "80vh", overflowY: "auto", display: "flex", flexDirection: "column" }}
         onClick={e => e.stopPropagation()}
       >
-        <h2 className="modal-title" style={{ textAlign: "center", marginBottom: "2rem" }}>{product.name}</h2>
+        <h2 className="modal-title">{product.name}</h2>
         <div className="modal-div product-detail-layout">
           <div className="product-detail-gallery">
             <ProductImageGallery images={images.filter(Boolean)} />
           </div>
           <div className="modal-info">
-            <strong>Description:</strong> {product.description || "No description yet."}
-            <br />
-            <br />
-            <strong>Dimensions:</strong> {product.dimensions || "N/A"}
-            
-            {isGiftCard && (
-              <>
-                <br />
-                <br />
-                <div style={{ marginTop: '1rem' }}>
-                  <strong>Gift Card Value:</strong>
-                  <select 
-                    value={selectedQuantity} 
-                    onChange={(e) => setSelectedQuantity(Number(e.target.value))}
-                    style={{ 
-                      marginLeft: '10px', 
-                      padding: '5px 10px', 
-                      borderRadius: '4px',
-                      border: '1px solid #ccc'
-                    }}
-                  >
-                    <option value={50}>$50</option>
-                    <option value={100}>$100</option>
-                  </select>
-                </div>
-              </>
-            )}
-          </div>
-          <button
-            className="modal-purchase"
-            type="button"
-            onClick={() => {
-              if (onPurchase && product) {
-                const purchaseQuantity = isGiftCard ? selectedQuantity : 1;
-                onPurchase({
-                  ...product,
-                  wetDry: wetDryLabel,
-                  category: product.category || ""
-                }, purchaseQuantity);
+            <div className="product-detail-copy">
+              <strong>Description:</strong> {product.description || "No description yet."}
+              <br />
+              <br />
+              <strong>Dimensions:</strong> {product.dimensions || "N/A"}
+
+              {isGiftCard && (
+                <>
+                  <br />
+                  <br />
+                  <div style={{ marginTop: '1rem' }}>
+                    <strong>Gift Card Value:</strong>
+                    <select
+                      value={selectedQuantity}
+                      onChange={(e) => setSelectedQuantity(Number(e.target.value))}
+                      style={{
+                        marginLeft: '10px',
+                        padding: '5px 10px',
+                        borderRadius: '4px',
+                        border: '1px solid #ccc'
+                      }}
+                    >
+                      <option value={50}>$50</option>
+                      <option value={100}>$100</option>
+                    </select>
+                  </div>
+                </>
+              )}
+            </div>
+            <button
+              className="modal-purchase"
+              type="button"
+              onClick={() => {
+                if (onPurchase && product) {
+                  const purchaseQuantity = isGiftCard ? selectedQuantity : 1;
+                  onPurchase({
+                    ...product,
+                    wetDry: wetDryLabel,
+                    category: product.category || ""
+                  }, purchaseQuantity);
+                }
+              }}
+            >
+              {isGiftCard ? `Add $${selectedQuantity} Gift Card` : 'Add to Cart'
               }
-            }}
-          >
-            {isGiftCard ? `Add $${selectedQuantity} Gift Card` : 'Add to Cart'
-            }
-          </button>
+            </button>
+          </div>
         </div>
         <button className="modal-close" onClick={onClose}>
           X
