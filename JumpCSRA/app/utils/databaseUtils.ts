@@ -25,6 +25,7 @@ export interface BookingData {
     deliveryAddress: string;
     location?: string;
     surface: string;
+    surfaceLabel?: string;
     deliveryTime: string;
     items: Array<{
       name: string;

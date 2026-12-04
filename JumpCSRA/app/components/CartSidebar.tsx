@@ -1,3 +1,6 @@
+import { useLogistics } from '../hooks/useLogistics';
+import { useInflateables } from '../hooks/useInflateables';
+import { surfacePrice, type Surface } from '../utils/logistics';
 import React, { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router";
 import { onAuthStateChanged } from "firebase/auth";
@@ -200,7 +203,9 @@ const updateExistingBooking = async (
     location: string;
   },
   wetDrySelections: {[idx: number]: string},
-  calendarDateRange: [Date | null, Date | null]
+  calendarDateRange: [Date | null, Date | null],
+  surface: Surface | undefined,
+  productCatalog: ReturnType<typeof useInflateables>
 ): Promise<BookingData | null> => {
   try {
     console.log('🔄 [DEBUG] Updating existing booking:', existingBooking.orderID);
@@ -212,12 +217,6 @@ const updateExistingBooking = async (
       "48hours": 1.5,
     };
     
-    const surfacePrices: Record<string, number> = {
-      "grass-stakes": 0,
-      "grass-sandbags": 50,
-      "concrete": 50,
-      "indoor": 40,
-    };
     
     const timePrices: Record<string, number> = {
       "8am": 50,
@@ -258,7 +257,7 @@ const updateExistingBooking = async (
     });
     
     // Calculate per-item adjustments for surface and time (excluding gift cards)
-    const surfaceAdj = (surfacePrices[cartSettings.surface] || 0) * nonGiftCardItemCount;
+    const surfaceAdj = surfacePrice(surface, cartItems, productCatalog);
     const timeAdj = (timePrices[cartSettings.deliveryTime] || 0) * nonGiftCardItemCount;
     
     const newTotalAmount = cartTotal + surfaceAdj + timeAdj;
@@ -273,10 +272,12 @@ const updateExistingBooking = async (
         eventDate: calendarDateRange[0]?.toISOString() || existingBooking.orderDetails.eventDate,
         duration: cartSettings.duration,
         surface: cartSettings.surface,
+        surfaceLabel: surface?.label ?? cartSettings.surface,
         deliveryTime: cartSettings.deliveryTime,
         deliveryAddress: cartSettings.location,
         items: updatedItems,
-        totalAmount: newTotalAmount
+        totalAmount: newTotalAmount,
+        adjustmentSurface: surfaceAdj
       },
       paymentDetails: {
         ...existingBooking.paymentDetails,
@@ -300,6 +301,8 @@ const updateExistingBooking = async (
 };
 
 export function CartSidebar({ open, onClose, cart, setCart, calendarDateRange, discountLogic, cartSettings }: CartSidebarProps) {
+  const { settings: logistics, status: logisticsStatus } = useLogistics();
+  const productCatalog = useInflateables();
   const navigate = useNavigate();
   const [user, setUser] = useState<any>(null);
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
@@ -693,12 +696,6 @@ export function CartSidebar({ open, onClose, cart, setCart, calendarDateRange, d
   }, [calendarDateRange, duration, cart]);
 
   // Pricing adjustments
-  const surfacePrices: Record<string, number> = {
-    "grass-stakes": 0,
-    "grass-sandbags": 50,
-    "concrete": 50,
-    "indoor": 40,
-  };
   const timePrices: Record<string, number> = {
     "8am": 50,
     "9am": 40,
@@ -806,7 +803,8 @@ export function CartSidebar({ open, onClose, cart, setCart, calendarDateRange, d
     return count + item.quantity;
   }, 0);
   
-  const surfaceAdj = surface ? (surfacePrices[surface] || 0) * nonGiftCardItemCount : 0;
+  const selectedSurface = logistics.surfaces.find(option => option.id === surface);
+  const surfaceAdj = surfacePrice(selectedSurface, displayCart, productCatalog);
   const timeAdj = deliveryTime ? (timePrices[deliveryTime] || 0) * nonGiftCardItemCount : 0;
   
   // Apply discount to total
@@ -1171,13 +1169,13 @@ export function CartSidebar({ open, onClose, cart, setCart, calendarDateRange, d
               </label>
               <label style={{ display: 'block', marginBottom: '0.5rem' }}>
                 Surface:
-                <select value={surface} onChange={e => setSurface(e.target.value)} required style={{ marginLeft: '0.5rem' }}>
+                <select disabled={logisticsStatus !== 'ready'} value={selectedSurface?.enabled ? surface : ''} onChange={e => setSurface(e.target.value)} required style={{ marginLeft: '0.5rem' }}>
                   <option value="">Select surface</option>
-                  <option value="grass-stakes">Grass (stakes)</option>
-                  <option value="grass-sandbags">Grass (sandbags)</option>
-                  <option value="concrete">Concrete/Pavement</option>
-                  <option value="indoor">Indoor</option>
+                  {logistics.surfaces.filter(surface => surface.enabled).map(surface => (
+                    <option key={surface.id} value={surface.id}>{surface.label}</option>
+                  ))}
                 </select>
+                {logisticsStatus === 'error' && <span role="alert"> Surface pricing could not be loaded.</span>}
               </label>
               <label style={{ display: 'block', marginBottom: '0.5rem' }}>
                 Delivery Time:
@@ -1382,13 +1380,13 @@ export function CartSidebar({ open, onClose, cart, setCart, calendarDateRange, d
               const hasInflateables = cart.some(item => !isGiftCard(item) && !item.isMembership);
               return (
                 cart.length === 0 || 
-                (hasInflateables && (!duration || !surface || !deliveryTime || !location)) ||
+                (hasInflateables && (!duration || !selectedSurface?.enabled || logisticsStatus !== 'ready' || !deliveryTime || !location)) ||
                 !areWetDrySelectionsComplete()
               );
             })()}
             onClick={async () => {
               const hasInflateables = cart.some(item => !isGiftCard(item) && !item.isMembership);
-              const eventFieldsValid = !hasInflateables || (duration && surface && deliveryTime && location);
+              const eventFieldsValid = !hasInflateables || (duration && selectedSurface?.enabled && logisticsStatus === 'ready' && deliveryTime && location);
               
               if (cart.length > 0 && eventFieldsValid && areWetDrySelectionsComplete()) {
                 if (user) {
@@ -1444,7 +1442,9 @@ export function CartSidebar({ open, onClose, cart, setCart, calendarDateRange, d
                             cart, 
                             currentCartSettings, 
                             cartSettings?.wetDrySelections || localWetDrySelections,
-                            calendarDateRange
+                            calendarDateRange,
+                            logistics.surfaces.find(option => option.id === currentCartSettings.surface),
+                            productCatalog
                           );
                           
                           if (updatedBooking) {

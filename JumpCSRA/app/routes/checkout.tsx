@@ -17,6 +17,8 @@ import { doc, setDoc, getDoc, updateDoc, arrayUnion } from "firebase/firestore";
 import { getDatabase, ref, push, set, get } from "firebase/database";
 import type { User as FirebaseUser } from "firebase/auth";
 import type { CartItem } from "../components/CartSidebar";
+import { useLogistics } from '../hooks/useLogistics';
+import { surfacePrice } from '../utils/logistics';
 import { useInflateables } from "../hooks/useInflateables";
 import { useCartSettings } from "../hooks/useCartSettings";
 import { useCategories } from "../hooks/useCategories";
@@ -137,6 +139,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [giftCardValueInputs, setGiftCardValueInputs] = useState<{[idx: number]: string}>({});
   const inflateables = useInflateables();
+  const { settings: logistics, status: logisticsStatus } = useLogistics();
   const categories = useCategories(inflateables);
   
   // Check if this is a membership checkout
@@ -227,7 +230,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
     deliveryAddress,
     setDeliveryAddress,
     deliveryCost,
-    setDeliveryCost,
+    resetDeliveryDistance,
     addressConfirmed,
     setAddressConfirmed,
     calculatingDistance,
@@ -236,7 +239,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
     handleAddressChange,
     handlePlaceSelected,
     confirmAddress,
-  } = useDeliveryAddressVerification();
+  } = useDeliveryAddressVerification(logistics);
   const [deliverySkipped, setDeliverySkipped] = useState<boolean>(false); // Track if delivery was skipped for dev
   const [contractSigned, setContractSigned] = useState<boolean>(false);
   const [contractValidData, setContractValidData] = useState<any>(null);
@@ -1028,7 +1031,8 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                  selectedDuration &&
                  durationAvailability &&
                  !selectedDurationUnavailable &&
-                 cartSettings.surface && 
+                 logisticsStatus === 'ready' &&
+                 logistics.surfaces.some(surface => surface.id === cartSettings.surface && surface.enabled) &&
                  cartSettings.deliveryTime &&
                  areWetDrySelectionsComplete();
         }
@@ -1077,7 +1081,8 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                    selectedDuration &&
                    durationAvailability &&
                    !selectedDurationUnavailable &&
-                   cartSettings.surface && 
+                   logisticsStatus === 'ready' &&
+                   logistics.surfaces.some(surface => surface.id === cartSettings.surface && surface.enabled) &&
                    cartSettings.deliveryTime &&
                    areWetDrySelectionsComplete();
           }
@@ -1998,12 +2003,6 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
 
   // Current cart state debug removed
   // Pricing calculations (copied from CartSidebar logic)
-  const surfacePrices: Record<string, number> = {
-    "grass-stakes": 0,
-    "grass-sandbags": 50,
-    "concrete": 50,
-    "indoor": 50,
-  };
   
   const timePrices: Record<string, number> = {
     "8am": 40,
@@ -2134,18 +2133,15 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
     return sum;
   }, 0);
   
-  // Calculate number of non-gift card items for per-item pricing
-  const nonGiftCardItemCount = cart.reduce((count, item) => {
-    if (!item.isGiftCard) {
-      return count + item.quantity;
-    }
-    return count;
-  }, 0);
   
   // Count unique non-gift-card items (for early delivery surcharge - only charge once per item type)
   const uniqueNonGiftCardItemCount = cart.filter(item => !item.isGiftCard).length;
   
-  const surfaceAdj = cartSettings.surface ? (surfacePrices[cartSettings.surface] || 0) * nonGiftCardItemCount : 0;
+  const selectedSurface = logistics.surfaces.find(surface => surface.id === cartSettings.surface);
+  const surfaceItems = selectedSurface?.mode === 'perAnchor'
+    ? [...cart, ...convertLastMinuteAdditionsToCartItems()]
+    : cart;
+  const surfaceAdj = surfacePrice(selectedSurface, surfaceItems, inflateables);
   const timeAdj = cartSettings.deliveryTime ? (timePrices[cartSettings.deliveryTime] || 0) * uniqueNonGiftCardItemCount : 0;
   const pickupFee = cartSettings.duration && pickupTimeFees[cartSettings.duration] ? pickupTimeFees[cartSettings.duration] : 0;
   
@@ -3317,6 +3313,10 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
   };
 
   const createPayPalOrder = async (data: any, actions: any) => {
+    if (!paymentBooking && cart.some(item => !item.isGiftCard && !item.isMembership)
+      && (logisticsStatus !== 'ready' || !selectedSurface?.enabled)) {
+      throw new Error('Review your delivery and surface selection before paying.');
+    }
     // Calculate PayPal amount (total payment minus wallet application)
     const payPalAmount = calculatePayPalAmount();
     
@@ -5362,6 +5362,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
           deliveryAddress: onlyGiftCards ? 'N/A - Digital Purchase' : (deliveryAddress || 'N/A'),
           location: onlyGiftCards ? 'N/A' : (cartSettings.location || 'N/A'),
           surface: onlyGiftCards ? 'N/A' : (cartSettings.surface || 'N/A'),
+          ...(!onlyGiftCards && selectedSurface && { surfaceLabel: selectedSurface.label }),
           deliveryTime: onlyGiftCards ? 'N/A' : (cartSettings.deliveryTime || 'N/A'),
           ...(eventStart && { eventStart }),
           ...(eventEnd && { eventEnd }),
@@ -6220,12 +6221,15 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                 />
               </label>
               
+              {logisticsStatus === 'error' && (
+                <p role="alert">Delivery pricing could not be loaded. Refresh the page to try again.</p>
+              )}
               <button
                 id="btn-calculate-delivery"
                 onClick={async () => {
                   await confirmAddress();
                 }}
-                disabled={calculatingDistance || !deliveryAddress.trim()}
+                disabled={logisticsStatus !== 'ready' || calculatingDistance || !deliveryAddress.trim()}
                 style={{
                   backgroundColor: calculatingDistance ? '#6c757d' : (addressConfirmed ? '#28a745' : '#007bff'),
                   color: 'white',
@@ -6252,7 +6256,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                     if (!cartSettings.location) {
                       cartSettings.setLocation('personal home');
                     }
-                    setDeliveryCost(0);
+                    resetDeliveryDistance();
                     setCalculatingDistance(false);
                     setAddressConfirmed(true); // Skip address confirmation in dev mode
                     notifications.show({
@@ -6350,7 +6354,8 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                   }}>
                     <span style={{ color: '#212529' }}>Surface Type:</span>
                     <select 
-                      value={cartSettings.surface} 
+                      disabled={logisticsStatus !== 'ready'}
+                      value={selectedSurface?.enabled ? cartSettings.surface : ''}
                       onChange={e => cartSettings.setSurface(e.target.value)} 
                       required
                       style={{
@@ -6364,16 +6369,15 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                       }}
                     >
                       <option value="">Select surface</option>
-                      <option value="grass-stakes">Grass (stakes)</option>
-                      <option value="grass-sandbags">Grass (sandbags) (+$50)</option>
-                      <option value="concrete">Concrete/Pavement (+$50)</option>
-                      <option value="indoor">Indoor (+$50)</option>
+                      {logistics.surfaces.filter(surface => surface.enabled).map(surface => (
+                        <option key={surface.id} value={surface.id}>{surface.label}</option>
+                      ))}
                     </select>
                   </label>
                 )}
 
                 {/* Step 3: Event Start Time - Show only after surface is selected */}
-                {cartSettings.location && cartSettings.surface && (
+                {cartSettings.location && selectedSurface?.enabled && (
                   <label style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -6424,7 +6428,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                 )}
 
                 {/* Step 4: Event Duration - Show only after start time is selected */}
-                {cartSettings.location && cartSettings.surface && cartSettings.deliveryTime && (
+                {cartSettings.location && selectedSurface?.enabled && cartSettings.deliveryTime && (
                   <>
                     <label style={{
                       display: 'flex',

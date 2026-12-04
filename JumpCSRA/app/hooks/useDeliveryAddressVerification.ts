@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
+import { deliveryPrice, type Logistics } from '../utils/logistics';
 import { fetchDeliveryDistance } from "../utils/backendPlacesService";
 
 type Coordinates = {
@@ -20,9 +21,10 @@ type AddressDebugSnapshot = {
 
 const normalizeAddress = (address: string): string => address.trim().replace(/\s+/g, " ").toLowerCase();
 
-export function useDeliveryAddressVerification() {
+export function useDeliveryAddressVerification(settings: Logistics) {
   const [deliveryAddress, setDeliveryAddress] = useState<string>("");
-  const [deliveryCost, setDeliveryCost] = useState<number>(0);
+  const [distanceMiles, setDistanceMiles] = useState<number | null>(null);
+  const deliveryCost = distanceMiles === null ? 0 : deliveryPrice(distanceMiles, settings);
   const [addressConfirmed, setAddressConfirmed] = useState<boolean>(false);
   const [calculatingDistance, setCalculatingDistance] = useState<boolean>(false);
   const [failedAddresses, setFailedAddresses] = useState<Set<string>>(new Set());
@@ -87,7 +89,7 @@ export function useDeliveryAddressVerification() {
         if (!routeData.withinDeliveryRange) {
           const failureReason = "delivery-distance-exceeded";
           setLastFailureReason(failureReason);
-          setDeliveryCost(0);
+          setDistanceMiles(null);
           setAddressConfirmed(false);
           setFailedAddresses(prev => new Set(prev).add(destinationAddress));
           notifications.show({
@@ -99,7 +101,7 @@ export function useDeliveryAddressVerification() {
           return false;
         }
 
-        setDeliveryCost(routeData.deliveryCost);
+        setDistanceMiles(routeData.distanceMiles);
         setLastFailureReason(null);
         return true;
       }
@@ -109,7 +111,7 @@ export function useDeliveryAddressVerification() {
       const failureReason = "route-calculation-error";
       setLastFailureReason(failureReason);
       console.error("[DELIVERY ADDRESS] Delivery cost calculation error", error);
-      setDeliveryCost(0);
+      setDistanceMiles(null);
       setAddressConfirmed(false);
       notifications.show({
         title: "Delivery Distance Unavailable",
@@ -157,7 +159,7 @@ export function useDeliveryAddressVerification() {
 
     if (value !== deliveryAddress) {
       setFailedAddresses(new Set());
-      setDeliveryCost(0);
+      setDistanceMiles(null);
       setAddressConfirmed(false);
     }
 
@@ -216,7 +218,7 @@ export function useDeliveryAddressVerification() {
     deliveryAddress,
     setDeliveryAddress,
     deliveryCost,
-    setDeliveryCost,
+    resetDeliveryDistance: () => setDistanceMiles(null),
     addressConfirmed,
     setAddressConfirmed,
     calculatingDistance,

@@ -4069,7 +4069,7 @@ export default function Profile() {
                 </div>
                 <div className="detail-item">
                   <strong>Surface:</strong>
-                  <span>{selectedBooking.orderDetails?.surface || 'Not specified'}</span>
+                  <span>{selectedBooking.orderDetails?.surfaceLabel || selectedBooking.orderDetails?.surface || 'Not specified'}</span>
                 </div>
                 <div className="detail-item full-width">
                   <strong>Delivery Address:</strong>
