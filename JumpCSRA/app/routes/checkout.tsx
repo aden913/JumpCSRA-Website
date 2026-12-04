@@ -91,6 +91,12 @@ import '../styles/notifications-center.css';
 import '../styles/checkout-buttons.css';
 import '../styles/checkout.css';
 
+const DURATION_OPTIONS = [
+  ['4hours', '4 hours', '4 Hours (-10%)'],
+  ['24hours', '24 hours', '24 Hours (Standard)'],
+  ['48hours', '48 hours', '48 Hours (+50%)'],
+] as const;
+
 export function meta() {
   return [
     { title: "Checkout - Jump CSRA Party Rental" },
@@ -373,7 +379,12 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
   const [loadingAvailability, setLoadingAvailability] = useState(false);
   const [availabilityFailed, setAvailabilityFailed] = useState(false);
   const [availabilityAttempt, setAvailabilityAttempt] = useState(0);
-  const [availableDurations, setAvailableDurations] = useState<Set<string>>(new Set(['4hours', '24hours', '48hours']));
+  const [durationAvailability, setDurationAvailability] = useState<{
+    unavailableProducts: Map<string, string[]>;
+    unavailableDurationKeys: Set<string>;
+  } | null>(null);
+  const selectedDuration = cartSettings.duration.startsWith('24hours') ? '24hours' : cartSettings.duration;
+  const selectedDurationUnavailable = durationAvailability?.unavailableDurationKeys.has(selectedDuration);
   
   // Email state for promotional gift cards
   const [promotionalGiftCardEmail, setPromotionalGiftCardEmail] = useState<string>("");
@@ -1014,7 +1025,9 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                  !calculatingDistance && // Block progression while calculating
                  addressConfirmed && // Require address confirmation
                  cartSettings.location.trim().length > 0 &&
-                 cartSettings.duration && 
+                 selectedDuration &&
+                 durationAvailability &&
+                 !selectedDurationUnavailable &&
                  cartSettings.surface && 
                  cartSettings.deliveryTime &&
                  areWetDrySelectionsComplete();
@@ -1061,7 +1074,9 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                    !calculatingDistance && // Block button while calculating
                    addressConfirmed && // Require address confirmation
                    cartSettings.location.trim().length > 0 &&
-                   cartSettings.duration && 
+                   selectedDuration &&
+                   durationAvailability &&
+                   !selectedDurationUnavailable &&
                    cartSettings.surface && 
                    cartSettings.deliveryTime &&
                    areWetDrySelectionsComplete();
@@ -1910,12 +1925,14 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
     }
   }, [currentStep, partyEssentials.length]);
 
-  // Check available durations when selected date or cart changes
   useEffect(() => {
-    if (calendarDateRange[0]) {
-      checkAvailableDurations(calendarDateRange[0]);
+    let cancelled = false;
+    setDurationAvailability(null);
+    if (availabilityStart) {
+      void checkAvailableDurations(availabilityStart, () => cancelled);
     }
-  }, [calendarDateRange[0], cart]);
+    return () => { cancelled = true; };
+  }, [availabilityStart, cart, pendingBookingId]);
 
   // Load pricing rates from dashboard when dates change
   useEffect(() => {
@@ -1980,52 +1997,6 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
   }, [calendarDateRange[0]]);
 
   // Current cart state debug removed
-  // Validate and clean cart when dates change
-  useEffect(() => {
-    const validateCart = async () => {
-      // Only validate if we have both start and end dates and cart items
-      if (calendarDateRange[0] && calendarDateRange[1] && cart.length > 0) {
-        // Debug log removed, '-', calendarDateRange[1].toLocaleDateString());
-        
-        try {
-          // Import the validation function
-          const { validateAndCleanCart } = await import('../utils/bookingUtils');
-          
-          const validatedCart = await validateAndCleanCart(
-            cart,
-            calendarDateRange[0],
-            calendarDateRange[1],
-            (removedItems) => {
-              // Show notification about removed items
-              if (removedItems.length > 0) {
-                const itemNames = removedItems.map(item => item.name).join(', ');
-                notifications.show({
-                  title: '⚠️ Items Removed from Cart',
-                  message: `The following items were removed because they are not available for your selected dates: ${itemNames}`,
-                  color: 'yellow',
-                  autoClose: 8000,
-                });
-              }
-            },
-            pendingBookingId || undefined // Exclude current booking from availability check
-          );
-          
-          // Update cart if items were removed
-          if (validatedCart.length !== cart.length) {
-            setCart(validatedCart);
-            localStorage.setItem('cart', JSON.stringify(validatedCart));
-            // Debug log removed
-          }
-          
-        } catch (error) {
-          console.error('❌ Error validating cart:', error);
-        }
-      }
-    };
-    
-    validateCart();
-  }, [calendarDateRange[0], calendarDateRange[1], pendingBookingId]); // Added pendingBookingId to dependencies
-
   // Pricing calculations (copied from CartSidebar logic)
   const surfacePrices: Record<string, number> = {
     "grass-stakes": 0,
@@ -2434,61 +2405,51 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
     return endDate;
   };
 
-  // Check which durations are available for all items in the cart
-  const checkAvailableDurations = async (startDate: Date) => {
-    if (!startDate || cart.length === 0) {
-      setAvailableDurations(new Set(['4hours', '24hours', '48hours']));
-      return;
-    }
-
-    // Skip checking for gift cards and memberships only
-    const itemsToCheck = cart.filter(item => !isGiftCardProduct(item) && !item.isMembership);
-    if (itemsToCheck.length === 0) {
-      setAvailableDurations(new Set(['4hours', '24hours', '48hours']));
-      return;
+  const checkAvailableDurations = async (startDate: Date, isCancelled: () => boolean) => {
+    const unavailableProducts = new Map<string, string[]>();
+    const unavailableDurationKeys = new Set<string>();
+    const requestedQuantities = new Map<string, number>();
+    for (const item of cart) {
+      if (!isGiftCardProduct(item) && !item.isMembership) {
+        requestedQuantities.set(item.name, (requestedQuantities.get(item.name) ?? 0) + (item.quantity || 1));
+      }
     }
 
     try {
-      const inflateablesData = await loadInflateablesData();
-      const durations = ['4hours', '24hours', '48hours'];
-      const availableDurationsSet = new Set<string>();
+      if (requestedQuantities.size > 0) {
+        const inflateablesData = await loadInflateablesData();
+        for (const [name, quantity] of requestedQuantities) {
+          const product = inflateablesData.find(item => item.name === name);
+          if (!product) continue;
 
-      // Check each duration
-      for (const duration of durations) {
-        const endDate = calculateEndDate(startDate, duration);
-        let allItemsAvailable = true;
-
-        // Check availability for each item in cart
-        for (const item of itemsToCheck) {
-          const inflateable = inflateablesData.find(inf => inf.name === item.name);
-          if (!inflateable) continue;
-
-          const totalQuantity = inflateable.quantity || 1;
-          const availability = await checkItemAvailability(
-            item.name,
-            totalQuantity,
-            startDate,
-            endDate,
-            pendingBookingId // Exclude current booking if editing
-          );
-
-          // Check if enough quantity is available for this item
-          if (availability.availableQuantity < (item.quantity || 1)) {
-            allItemsAvailable = false;
-            break;
+          const unavailableDurations: string[] = [];
+          for (const [duration, label] of DURATION_OPTIONS) {
+            if (isCancelled()) return;
+            const availability = await checkItemAvailability(
+              name,
+              product.quantity || 1,
+              startDate,
+              calculateEndDate(startDate, duration),
+              pendingBookingId
+            );
+            if (availability.availableQuantity < quantity) {
+              unavailableDurations.push(label);
+              unavailableDurationKeys.add(duration);
+            }
           }
-        }
-
-        if (allItemsAvailable) {
-          availableDurationsSet.add(duration);
+          if (unavailableDurations.length > 0) {
+            unavailableProducts.set(name, unavailableDurations);
+          }
         }
       }
 
-      setAvailableDurations(availableDurationsSet);
+      if (!isCancelled()) setDurationAvailability({ unavailableProducts, unavailableDurationKeys });
     } catch (error) {
       console.error('Error checking duration availability:', error);
-      // On error, allow all durations to avoid blocking user
-      setAvailableDurations(new Set(['4hours', '24hours', '48hours']));
+      // Preserve the checkout fallback when the inventory check fails.
+      if (!isCancelled()) {
+        setDurationAvailability({ unavailableProducts: new Map(), unavailableDurationKeys: new Set() });
+      }
     }
   };
 
@@ -6062,7 +6023,7 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
       <div className="step-container">
         
         {/* Cart Items */}
-        <div className="order-items">
+        <div className="order-items checkout-cart-items">
           {getDisplayCart().map((item, idx) => {
             // Get max available quantity from database
             let maxAvailable = 10; // Default fallback
@@ -6080,55 +6041,21 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
             const showQuantityDropdown = maxAvailable > 1 || (isPartyEssentialProduct(item) && maxAvailable === 1);
             
             return (
-            <div key={idx} className="order-item" style={{
-              display: 'flex',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              border: '1px solid #dee2e6',
-              borderRadius: '8px',
-              marginBottom: '1rem',
-              backgroundColor: 'white',
-              padding: '0.4rem'
-            }}>
-              {/* Left side: Image and Details */}
-              <div style={{
-                display: 'flex',
-                flexDirection: 'row',
-                flex: 1,
-                alignItems: 'center',
-                marginRight: '1rem'
-              }} className="order-item-content-wrapper">
-                {/* Product Image */}
+            <div key={idx} className="checkout-cart-item">
                 <img 
                   src={getProductImage(item.name)} 
                   alt={item.name}
-                  className="order-item-image"
+                  className="checkout-cart-item-image"
                   onError={(e) => {
                     // Fallback if image fails to load
                     e.currentTarget.src = 'https://storage.googleapis.com/pppro-b060e.firebasestorage.app/inflateables/default.webp';
                   }}
-                  style={{
-                    width: '150px',
-                    maxWidth: '150px',
-                    height: 'auto',
-                    borderRadius: '8px',
-                    flexShrink: 0,
-                    marginRight: '1rem'
-                  }}
                 />
                 
                 {/* Product Details */}
-                <div className="order-item-details" style={{ 
-                  flex: '1'
-                }}>
+                <div className="checkout-cart-item-details">
                   {/* Item Name and Price Row */}
-                  <div style={{ 
-                    display: 'flex', 
-                    alignItems: 'center',
-                    marginBottom: '0.75rem',
-                    flexWrap: 'wrap'
-                  }}>
+                  <div className="checkout-cart-item-heading">
                     <div className="order-item-name" style={{ 
                       fontSize: '1.2rem',
                       fontWeight: 'bold',
@@ -6176,20 +6103,10 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                   </div>
                   
                   {/* Quantity and Wet/Dry Row */}
-                  <div style={{ 
-                    display: 'flex', 
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    marginBottom: '0.75rem'
-                  }}>
+                  <div className="checkout-cart-item-controls">
                     {/* Quantity Selector - only show if more than 1 available */}
                     {showQuantityDropdown && (
-                      <div style={{ 
-                        display: 'flex', 
-                        alignItems: 'center',
-                        marginRight: '1rem',
-                        marginBottom: '0.5rem'
-                      }}>
+                      <div className="checkout-cart-item-field">
                         <label htmlFor={`order-quantity-${idx}`} style={{ fontWeight: '500', marginRight: '0.5rem' }}>Quantity:</label>
                         <select
                           id={`order-quantity-${idx}`}
@@ -6209,14 +6126,6 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                               setCart(updatedCart);
                               localStorage.setItem('cart', JSON.stringify(updatedCart));
                             }
-                          }}
-                          style={{
-                            padding: '0.5rem',
-                            borderRadius: '4px',
-                            border: '1px solid #ddd',
-                            fontSize: '1rem',
-                            marginRight: '0.5rem',
-                            minWidth: '150px'
                           }}
                         >
                           {isPartyEssentialProduct(item) && (item.quantity || 1) > maxAvailable && (
@@ -6254,22 +6163,12 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
 
                     {/* Wet/Dry Selector */}
                     {!item.isGiftCard && !item.isMembership && item.wetDry === "Wet/Dry" && (
-                      <div style={{ 
-                        display: 'flex', 
-                        alignItems: 'center',
-                        marginRight: '1rem',
-                        marginBottom: '0.5rem'
-                      }}>
-                        <label style={{ fontWeight: '500', marginRight: '0.5rem' }}>Type:</label>
+                      <div className="checkout-cart-item-field">
+                        <label htmlFor={`order-type-${idx}`} style={{ fontWeight: '500', marginRight: '0.5rem' }}>Type:</label>
                         <select
+                          id={`order-type-${idx}`}
                           value={cartSettings.wetDrySelections[idx] || 'Dry'}
                           onChange={(e) => cartSettings.updateWetDrySelection(idx, e.target.value as 'Wet' | 'Dry')}
-                          style={{
-                            padding: '0.5rem',
-                            borderRadius: '4px',
-                            border: '1px solid #ddd',
-                            fontSize: '1rem'
-                          }}
                         >
                           <option value="Dry">Dry</option>
                           <option value="Wet">Wet (+$50)</option>
@@ -6281,68 +6180,17 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                     {item.isGiftCard && (
                       renderGiftCardValueInput(item, idx)
                     )}
+                    <button
+                      type="button"
+                      id={`btn-remove-item-${idx}`}
+                      className="btn-remove-item"
+                      aria-label={`Remove ${item.name}`}
+                      onClick={() => removeItemFromCart(idx)}
+                    >
+                      Remove
+                    </button>
                   </div>
                 </div>
-              </div>
-              
-              {/* Right side: Remove Button */}
-              <button
-                id={`btn-remove-item-${idx}`}
-                className="btn-remove-item"
-                onClick={() => removeItemFromCart(idx)}
-                style={{
-                  backgroundColor: '#dc3545',
-                  color: 'white',
-                  border: 'none',
-                  padding: '0.75rem 1.25rem',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  fontSize: '0.9rem',
-                  flexShrink: 0,
-                  alignSelf: 'center',
-                  whiteSpace: 'nowrap',
-                  marginRight: '2rem'
-                }}
-              >
-                Remove
-              </button>
-              
-              {/* Mobile-responsive styles */}
-              <style>{`
-                @media (max-width: 767px) {
-                  .order-item {
-                    -webkit-box-orient: vertical !important;
-                    -webkit-box-direction: normal !important;
-                    -webkit-flex-direction: column !important;
-                    -ms-flex-direction: column !important;
-                    flex-direction: column !important;
-                    -webkit-box-align: stretch !important;
-                    -webkit-align-items: stretch !important;
-                    -ms-flex-align: stretch !important;
-                    align-items: stretch !important;
-                  }
-                  
-                  .order-item-content-wrapper {
-                    -webkit-box-orient: vertical !important;
-                    -webkit-box-direction: normal !important;
-                    -webkit-flex-direction: column !important;
-                    -ms-flex-direction: column !important;
-                    flex-direction: column !important;
-                    margin-right: 0 !important;
-                  }
-                  
-                  .order-item-image {
-                    width: 90% !important;
-                    max-width: 500px !important;
-                    margin: 0 auto 1rem auto !important;
-                  }
-                  
-                  .btn-remove-item {
-                    width: 100%;
-                    margin-top: 0.5rem;
-                  }
-                }
-              `}</style>
             </div>
             );
           })}
@@ -6588,11 +6436,14 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                     }}>
                       <span style={{ color: '#212529' }}>Event Duration:</span>
                       <select 
-                        value={cartSettings.duration.startsWith('24hours') ? '24hours' : cartSettings.duration} 
+                        value={selectedDuration}
+                        aria-describedby="checkout-duration-availability"
                         onChange={e => cartSettings.setDuration(e.target.value)}
                         required
                         style={{
                           padding: '0.75rem',
+                          minWidth: 0,
+                          maxWidth: '100%',
                           border: '1px solid #ced4da',
                           borderRadius: '6px',
                           fontSize: '1rem',
@@ -6602,52 +6453,37 @@ function CheckoutForm({ paymentBooking }: { paymentBooking: string | null }) {
                         }}
                       >
                         <option value="">Select duration</option>
-                        {/* Disable 4 hours if start time is 1 PM or later (afternoon/evening) */}
-                        {(() => {
-                          const timeValue = cartSettings.deliveryTime.toLowerCase();
-                          const hour = parseInt(timeValue.replace(/[^\d]/g, '') || '0');
-                          const isPM = timeValue.includes('pm');
-                          // Disable 4 hours for 1pm and later (but not 12pm/noon)
-                          const disable4Hours = isPM && hour >= 1 && hour !== 12;
-                          
+                        {DURATION_OPTIONS.map(([duration, , label]) => {
+                          const unavailable = durationAvailability?.unavailableDurationKeys.has(duration);
+                          const afternoon = duration === '4hours' && /^(?:[1-9]|1[01])(?::\d{2})?\s*pm$/i.test(cartSettings.deliveryTime);
                           return (
-                            <>
-                              <option value="4hours" disabled={!availableDurations.has('4hours') || disable4Hours}>
-                                4 Hours (-10%){!availableDurations.has('4hours') ? ' - Unavailable' : disable4Hours ? ' - Not available for afternoon/evening events' : ''}
-                              </option>
-                              <option value="24hours" disabled={!availableDurations.has('24hours')}>
-                                24 Hours (Standard){!availableDurations.has('24hours') ? ' - Unavailable' : ''}
-                              </option>
-                              <option value="48hours" disabled={!availableDurations.has('48hours')}>
-                                48 Hours (+50%){!availableDurations.has('48hours') ? ' - Unavailable' : ''}
-                              </option>
-                            </>
+                            <option key={duration} value={duration} disabled={unavailable || afternoon}>
+                              {label}{unavailable ? ' - Unavailable' : afternoon ? ' - Not available for afternoon/evening events' : ''}
+                            </option>
                           );
-                        })()}
+                        })}
                       </select>
-                      {calendarDateRange[0] && cartSettings.duration && (() => {
-                        // Check if the selected duration is available
-                        // For 24-hour pickup variants, check against '24hours' availability
-                        const durationToCheck = cartSettings.duration.startsWith('24hours') ? '24hours' : cartSettings.duration;
-                        return !availableDurations.has(durationToCheck);
-                      })() && (
-                        <div style={{
-                          backgroundColor: '#fff3cd',
-                          border: '1px solid #ffc107',
-                          borderRadius: '4px',
-                          padding: '0.5rem',
-                          fontSize: '0.85rem',
-                          color: '#856404',
-                          marginTop: '0.25rem'
-                        }}>
-                          ⚠️ Selected duration unavailable - items are booked during this timeframe. Please choose another duration.
-                        </div>
-                      )}
                     </label>
+                    <div id="checkout-duration-availability" className="checkout-duration-availability" aria-live="polite">
+                      {availabilityStart && !durationAvailability && 'Checking duration availability…'}
+                      {durationAvailability && durationAvailability.unavailableProducts.size > 0 && (
+                        <ul>
+                          {Array.from(durationAvailability.unavailableProducts, ([name, durations]) => (
+                            <li key={name}>
+                              <strong>{name}</strong> is {durations.length === DURATION_OPTIONS.length
+                                ? 'unavailable for all durations on the selected date.'
+                                : `unavailable for ${durations.join(', ')}.`}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {selectedDurationUnavailable && durationAvailability?.unavailableDurationKeys.size !== DURATION_OPTIONS.length && (
+                        <p>Please choose an available duration or remove the unavailable product.</p>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
-
               <div style={{
                 backgroundColor: 'white',
                 marginTop: '1rem'
